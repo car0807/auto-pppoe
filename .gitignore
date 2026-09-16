@@ -1,0 +1,9 @@
+*.log
+*.tmp
+*.bak
+config.json
+.env
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
