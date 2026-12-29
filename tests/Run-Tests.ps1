@@ -87,12 +87,12 @@ if ($dpapiAvailable) {
 
 TryCheck 'boot task xml' {
     $x = [xml](New-ModeTaskXml -Mode boot)
-    (@($x.Task.Triggers.LogonTrigger).Count -eq 1) -and ($x.Task.Actions.Exec.Arguments -match 'DialOnce\.ps1')
+    (@($x.Task.Triggers.LogonTrigger).Count -eq 1) -and ($x.Task.Actions.Exec.Arguments -match '^DialOnce$')
 }
 
 TryCheck 'watchdog task xml' {
     $x = [xml](New-ModeTaskXml -Mode watchdog)
-    (@($x.Task.Triggers.LogonTrigger).Count -eq 1) -and ($x.Task.Actions.Exec.Arguments -match 'Watchdog\.ps1')
+    (@($x.Task.Triggers.LogonTrigger).Count -eq 1) -and ($x.Task.Actions.Exec.Arguments -match '^Watchdog$')
 }
 
 TryCheck 'wake task xml has 131/107/507' {
@@ -100,6 +100,21 @@ TryCheck 'wake task xml has 131/107/507' {
     if (@($x.Task.Triggers.EventTrigger).Count -ne 3) { return $false }
     $subs = (@($x.Task.Triggers.EventTrigger) | ForEach-Object { $_.Subscription }) -join ' '
     ($subs -match '131') -and ($subs -match '107') -and ($subs -match '507')
+}
+
+TryCheck 'exact connection name and online guard' {
+    function Get-RasdialText { "Connected to" + [Environment]::NewLine + "Home (2)" }
+    function Invoke-RasDialCore { throw 'must not dial while online' }
+    $result = Invoke-RasDial -ConnectionName 'Home (2)' -CleanupFirst
+    $result.Kind -eq 'AlreadyOnline' -and !(Test-PppoeOnline 'Home')
+}
+
+TryCheck 'tasks use the installed windowless launcher' {
+    foreach ($mode in 'boot','watchdog','wake') {
+        $xml = [xml](New-ModeTaskXml $mode)
+        if ($xml.Task.Actions.Exec.Command -ne (Join-Path $script:ScriptRoot 'AutoPPPoE.exe')) { return $false }
+    }
+    return $true
 }
 
 TryCheck 'bogus entry dial fails with code' {
@@ -119,6 +134,10 @@ TryCheck 'install copies application files' {
         $script:AppDataDir = $tmp
         $script:ConfigPath = Join-Path $tmp 'config.json'
         $script:LogPath = Join-Path $tmp 'manager.log'
+        Install-AppFiles
+        $exe = Join-Path $tmp 'app\AutoPPPoE.exe'
+        if (!(Test-Path $exe)) { return $false }
+        if ((Start-Process $exe -ArgumentList Invalid -PassThru -Wait).ExitCode -ne 2) { return $false }
         Install-AppFiles
         (Test-Path -LiteralPath (Join-Path $tmp 'app\Common.ps1')) -and
         (Test-Path -LiteralPath (Join-Path $tmp 'app\Manager.ps1')) -and

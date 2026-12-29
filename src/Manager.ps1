@@ -22,8 +22,8 @@ function Invoke-TaskAction {
         # Direct registration failed; retry with elevation.
     }
     $pwsh = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $args = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$script:TaskHelperPs1,'-Action',$Action,'-Mode',$Mode)
-    $proc = Start-Process -FilePath $pwsh -ArgumentList $args -Verb RunAs -PassThru -Wait
+    $args = @('-NoProfile','-ExecutionPolicy','Bypass','-File',('"' + $script:TaskHelperPs1 + '"'),'-Action',$Action,'-Mode',$Mode)
+    $proc = Start-Process -FilePath $pwsh -ArgumentList $args -WindowStyle Hidden -Verb RunAs -PassThru -Wait
     if ($proc.ExitCode -ne 0) { throw "计划任务操作失败：$Action $Mode" }
 }
 
@@ -211,7 +211,7 @@ function Test-SetupDial {
     $window.Dispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::Background)
     $result = Invoke-RasDial -ConnectionName $conn -UserName $user -Password $pass -TimeoutSeconds 30
     if ($result.Success) {
-        $setupStatus.Text = '拨号成功：' + $conn
+        $setupStatus.Text = if ($result.Kind -eq 'AlreadyOnline') { $result.Message } else { '拨号成功：' + $conn }
         $setupStatus.Foreground = [System.Windows.Media.Brushes]::DarkGreen
     } else {
         $setupStatus.Text = "测试失败（$($result.Code)）：$($result.Message)"
@@ -255,9 +255,15 @@ function Save-Setup {
             passwordProtected = (Protect-AppString $pass)
             modes             = $modes
         }
-        Save-AppConfig -Config $cfg
         Install-AppFiles
+        Save-AppConfig -Config $cfg
         New-AppShortcut
+        foreach ($mode in 'boot','watchdog','wake') {
+            if ($modes.$mode) { Invoke-TaskAction -Action register -Mode $mode }
+        }
+        if ($modes.watchdog -and !(Test-WatchdogRunning)) {
+            Start-Process (Join-Path $script:ScriptRoot 'AutoPPPoE.exe') -ArgumentList Watchdog
+        }
     } catch {
         $setupStatus.Text = '保存失败：' + $_.Exception.Message
         $setupStatus.Foreground = [System.Windows.Media.Brushes]::Red
@@ -280,8 +286,7 @@ function Set-ModeByKey {
                 if ($Enabled) {
                     Invoke-TaskAction -Action 'register' -Mode 'watchdog'
                     if (-not (Test-WatchdogRunning)) {
-                        $pwsh = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
-                        Start-Process -FilePath $pwsh -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$script:WatchdogPs1) -WindowStyle Hidden
+                        Start-Process (Join-Path $script:ScriptRoot 'AutoPPPoE.exe') -ArgumentList Watchdog
                     }
                 } else {
                     Stop-WatchdogProcess

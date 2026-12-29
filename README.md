@@ -1,8 +1,16 @@
 # AutoPPPoE
 
-Windows 10/11 宽带（PPPoE）自动拨号与自动重连工具，纯 PowerShell + WPF 实现，无第三方依赖。
+Windows 10/11 宽带（PPPoE）自动拨号与自动重连工具，使用 PowerShell、WPF 和 C# 启动器，无第三方依赖。
 
 > 适用于需要电脑自己拨号上网的场景（例如光猫桥接、校园网/宿舍网 PPPoE）。如果你的路由器已经负责拨号，电脑通常不需要再拨一次。
+
+## v1.1.0 更新
+
+- 桌面快捷方式和三个计划任务统一使用无控制台启动器。查询连接状态时直接运行 rasdial，省去中间的 cmd 窗口。
+- 登录、唤醒和掉线重连共用拨号锁。拨号前再次核对完整连接名，避免多个任务同时拨号或断开刚连上的宽带。
+- 已联网时点击“测试拨号”会提示本次没有验证新凭据。
+
+**从 v1.0 升级**：下载新版后双击新版的「安装.cmd」，确认连接和账号，按提示填写密码并保存。安装程序会重建快捷方式并更新已开启的计划任务。保存成功后可移动或删除下载目录。
 
 ## 功能
 
@@ -77,6 +85,7 @@ Windows 10/11 宽带（PPPoE）自动拨号与自动重连工具，纯 PowerShel
 ```text
 安装.cmd / 打开面板.cmd / 卸载.cmd
 src/
+  Launcher.cs        无控制台启动器，安装时由系统 .NET Framework 编译
   Manager.ps1        面板 + 首次设置向导
   Common.ps1         配置、DPAPI、拨号、任务管理
   DialOnce.ps1       开机拨号
@@ -94,13 +103,17 @@ tests/
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-Tests.ps1
 ```
 
+## 参考与致谢
+
+感谢 [SakuraChanNya 的轻拨 PPPoE（QuickPPPoE）](https://github.com/SakuraChanNya/QuickPPPoE)。本次更新参考了它让用户在图形界面中控制掉线自动重连的交互方式。AutoPPPoE 将登录拨号、掉线重连和唤醒重连分成三个可独立开关的模式。
+
 ## License
 
 [MIT](LICENSE)
 
 ## English quick start
 
-AutoPPPoE is a lightweight Windows 10/11 PPPoE auto-dial and auto-reconnect tool written in PowerShell + WPF.
+AutoPPPoE is a lightweight Windows 10/11 PPPoE auto-dial and auto-reconnect tool built with PowerShell, WPF and a windowless C# launcher.
 
 1. Create a Broadband (PPPoE) connection in Windows first.
 2. Run `安装.cmd` (install).

@@ -2,7 +2,7 @@
 # Dot-source from Manager.ps1 / DialOnce.ps1 / Watchdog.ps1 / WakeReconnect.ps1 / TaskHelper.ps1 / Uninstall.ps1
 
 $script:AppName       = 'AutoPPPoE'
-$script:AppVersion    = '1.0.0'
+$script:AppVersion    = '1.1.0'
 $script:SourceRoot    = $PSScriptRoot
 $script:ScriptRoot    = $PSScriptRoot
 $script:AppDataDir    = Join-Path $env:LOCALAPPDATA $script:AppName
@@ -192,23 +192,27 @@ function Test-PhysicalLinkUp {
 }
 
 function Get-RasdialText {
-    param([string]$ConnectionName = '')
-    $tmp = [System.IO.Path]::GetTempFileName()
+    $psi=New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName=Join-Path $env:windir 'System32\rasdial.exe'
+    $psi.UseShellExecute=$false
+    $psi.CreateNoWindow=$true
+    $psi.RedirectStandardOutput=$true
+    $p=[Diagnostics.Process]::Start($psi)
     try {
-        & $env:ComSpec /d /c "chcp 936 >nul 2>&1 & rasdial > `"$tmp`" 2>&1" | Out-Null
-        if (-not (Test-Path -LiteralPath $tmp)) { return @() }
-        $bytes = [System.IO.File]::ReadAllBytes($tmp)
-    } finally {
-        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
-    }
-    @($script:GBK.GetString($bytes), $script:UTF8NoBom.GetString($bytes))
+        $ms=New-Object IO.MemoryStream
+        $read=$p.StandardOutput.BaseStream.CopyToAsync($ms)
+        if (!$p.WaitForExit(8000)) { $p.Kill(); throw '无法查询宽带状态' }
+        $read.Wait()
+        $bytes=$ms.ToArray()
+        @($script:GBK.GetString($bytes),$script:UTF8NoBom.GetString($bytes),[Text.Encoding]::Unicode.GetString($bytes))
+    } finally { if ($ms) { $ms.Dispose() }; $p.Dispose() }
 }
 
 function Test-PppoeOnline {
     param([string]$ConnectionName)
     if (-not $ConnectionName) { return $false }
     foreach ($text in (Get-RasdialText)) {
-        if ($text -match [regex]::Escape($ConnectionName)) { return $true }
+        if ($text -match ('(?m)^\s*' + [regex]::Escape($ConnectionName) + '\s*$')) { return $true }
     }
     return $false
 }
@@ -233,7 +237,7 @@ function Clear-RasSession {
     Start-Sleep -Milliseconds 800
 }
 
-function Invoke-RasDial {
+function Invoke-RasDialCore {
     param(
         [string]$ConnectionName,
         [string]$UserName,
@@ -318,18 +322,20 @@ function Show-AppNotification {
 }
 
 function Test-WatchdogRunning {
+    param([string]$Path = $script:WatchdogPs1)
     try {
         $procs = Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction Stop
-        return [bool]($procs | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($script:WatchdogPs1) })
+        return [bool]($procs | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($Path) })
     } catch {
         return $false
     }
 }
 
 function Stop-WatchdogProcess {
+    param([string]$Path = $script:WatchdogPs1)
     try {
         $procs = Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction Stop
-        $procs | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($script:WatchdogPs1) } | ForEach-Object {
+        $procs | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($Path) } | ForEach-Object {
             Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
         }
     } catch {
@@ -339,14 +345,13 @@ function Stop-WatchdogProcess {
 
 function New-ModeTaskXml {
     param([ValidateSet('boot','watchdog','wake')][string]$Mode)
-    $command = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $scriptName = switch ($Mode) {
-        'boot'     { $script:DialOncePs1 }
-        'watchdog' { $script:WatchdogPs1 }
-        'wake'     { $script:WakeReconnectPs1 }
+    $command = [Security.SecurityElement]::Escape((Join-Path $script:ScriptRoot 'AutoPPPoE.exe'))
+    $arguments = switch ($Mode) {
+        boot { 'DialOnce' }
+        watchdog { 'Watchdog' }
+        wake { 'WakeReconnect' }
     }
-    $arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;' + $scriptName + '&quot;'
-    $userId = $env:USERDOMAIN + '\' + $env:USERNAME
+    $userId = [Security.SecurityElement]::Escape($env:USERDOMAIN + '\' + $env:USERNAME)
 
     if ($Mode -eq 'wake') {
         $specs = @(
@@ -458,8 +463,8 @@ function Get-ShortcutPath {
 function New-AppShortcut {
     $ws = New-Object -ComObject WScript.Shell
     $lnk = $ws.CreateShortcut((Get-ShortcutPath))
-    $lnk.TargetPath = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $lnk.Arguments = '-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "' + (Join-Path $script:ScriptRoot 'Manager.ps1') + '"'
+    $lnk.TargetPath = Join-Path $script:ScriptRoot 'AutoPPPoE.exe'
+    $lnk.Arguments = 'Manager'
     $lnk.WorkingDirectory = $script:ScriptRoot
     $lnk.Description = 'AutoPPPoE 宽带拨号助手'
     $lnk.Save()
@@ -475,8 +480,28 @@ function Remove-AppShortcut {
 function Install-AppFiles {
     $installDir = Join-Path $script:AppDataDir 'app'
     New-Item -ItemType Directory -Force -Path $installDir | Out-Null
-    Get-ChildItem -LiteralPath $script:SourceRoot -Filter *.ps1 | ForEach-Object {
-        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $installDir $_.Name) -Force
+    $exe = Join-Path $installDir 'AutoPPPoE.exe'
+    if ($script:SourceRoot -ne $installDir) {
+        $compiler = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
+        $source = Join-Path $script:SourceRoot 'Launcher.cs'
+        $tempExe = Join-Path $installDir ([guid]::NewGuid().ToString() + '.exe')
+        try {
+            & $compiler /nologo /target:winexe "/out:$tempExe" $source | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw '无法编译启动器，请检查 .NET Framework。' }
+            if (!(Test-Path $exe) -or (Get-FileHash $exe).Hash -ne (Get-FileHash $tempExe).Hash) {
+                $installedWatchdog = Join-Path $installDir 'Watchdog.ps1'
+                if (Test-WatchdogRunning -Path $installedWatchdog) {
+                    Stop-WatchdogProcess -Path $installedWatchdog
+                    Start-Sleep -Milliseconds 500
+                }
+                Move-Item $tempExe $exe -Force -ErrorAction Stop
+            }
+        } finally {
+            if (Test-Path $tempExe) { Remove-Item $tempExe -Force }
+        }
+        Get-ChildItem -LiteralPath $script:SourceRoot -Filter *.ps1 | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination $installDir -Force -ErrorAction Stop
+        }
     }
     $script:ScriptRoot      = $installDir
     $script:DialOncePs1      = Join-Path $installDir 'DialOnce.ps1'
@@ -484,4 +509,16 @@ function Install-AppFiles {
     $script:WakeReconnectPs1 = Join-Path $installDir 'WakeReconnect.ps1'
     $script:TaskHelperPs1    = Join-Path $installDir 'TaskHelper.ps1'
     Write-AppLog "application files installed to $installDir"
+}
+
+function Invoke-RasDial {
+ param([string]$ConnectionName='', [string]$UserName='', [string]$Password='', [int]$TimeoutSeconds=60, [switch]$CleanupFirst)
+ $gate=[Threading.Mutex]::new($false,'Local\AutoPPPoE_Dial')
+ $locked=$false
+ try {
+    try { $locked=$gate.WaitOne(1000) } catch [Threading.AbandonedMutexException] { $locked=$true }
+    if (!$locked) { return [pscustomobject]@{Success=$false;Code=756;Kind='Transient';Message='正在拨号，请稍后再试';Seconds=0} }
+    if (Test-PppoeOnline $ConnectionName) { return [pscustomobject]@{Success=$true;Code=0;Kind='AlreadyOnline';Message='当前已连接，未验证新账号或密码';Seconds=0} }
+    Invoke-RasDialCore @PSBoundParameters
+ } finally { if ($locked) { $gate.ReleaseMutex() }; $gate.Dispose() }
 }
